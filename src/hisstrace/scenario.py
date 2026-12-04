@@ -242,18 +242,34 @@ class Matcher:
                 base, suffix = key.rsplit("__", 1)
                 if suffix in _OPS:
                     arg, op = base, suffix
+            if arg == "retval":
+                # pseudo-argument: the syscall's return value, matched
+                # at the exit phase with the numeric comparisons
+                if self.phase != "exit":
+                    raise ValueError("retval filters only work on post()")
+                if op not in ("eq", "ne", "gt", "ge", "lt", "le"):
+                    raise ValueError(f"retval does not support {op!r}")
+                checks.append((-1, op, value))
+                continue
             if arg not in names:
                 raise ValueError(f"{self.name}() has no argument {arg!r}")
             checks.append((names.index(arg), op, value))
         self._checks = tuple(checks)
 
-    def matches(self, event):
+    def matches(self, event, retval=None):
         if self.name == "any":
             return True
         if event.number != self.number:
             return False
         for i, op, want in self._checks:
-            got = event.args[i]
+            if i == -1:
+                if retval is None:
+                    # entry-phase evaluation: the result is not known
+                    # yet, so the check abstains (the exit re-checks)
+                    continue
+                got = signed(retval)
+            else:
+                got = event.args[i]
             if op == "eq":
                 if got != want:
                     return False
@@ -398,7 +414,7 @@ def _dispatch(branches, event, pending):
         elif not event.entry:
             key = event.number if branch.name == "any" else branch.number
             entry = pending.get((key, event.tid))
-            if entry is not None and branch.matches(entry):
+            if entry is not None and branch.matches(entry, retval=event.retval):
                 pending.pop((key, event.tid))
                 completed = CompletedCall(
                     entry.pid, entry.name, Args(arg_names(entry.name), entry.args), event.retval, tid=entry.tid
